@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   build-ios:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     permissions:
       contents: write
     steps:
@@ -35,7 +35,7 @@ jobs:
         if: steps.cache-faceparsing.outputs.cache-hit != 'true'
         run: |
           python3 -m pip install --upgrade pip
-          pip install "numpy<2" torch==2.5.1 torchvision==0.20.1 coremltools==8.2
+          pip install "numpy<2" torch==2.2.2 torchvision==0.17.2 coremltools==8.0
           git clone --depth 1 https://github.com/yakhyo/face-parsing.git /tmp/fp
           curl -fSL -o /tmp/fp/resnet18_v2.pt https://github.com/yakhyo/face-parsing/releases/download/weights/resnet18_v2.pt
           python3 - << 'PYEOF'
