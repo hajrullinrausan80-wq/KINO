@@ -1,0 +1,4 @@
+"NSCameraUsageDescription" = "Velvet Cam uses the camera for professional manual and 10-bit Log video recording.";
+"NSMicrophoneUsageDescription" = "Velvet Cam uses the microphone to record audio and display live audio levels.";
+"NSPhotoLibraryAddUsageDescription" = "Velvet Cam saves recorded video clips to your Photo Library.";
+"NSPhotoLibraryUsageDescription" = "Velvet Cam accesses your Photo Library to save, view clips, and extract color looks from reference photos.";
