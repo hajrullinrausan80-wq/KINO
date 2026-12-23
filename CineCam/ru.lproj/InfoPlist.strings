@@ -1,0 +1,4 @@
+"NSCameraUsageDescription" = "Velvet Cam использует камеру для профессиональной съёмки видео в ручном и 10-бит Log-режиме.";
+"NSMicrophoneUsageDescription" = "Velvet Cam использует микрофон для записи звука и отображения уровня сигнала.";
+"NSPhotoLibraryAddUsageDescription" = "Velvet Cam сохраняет снятые видеоролики в медиатеку «Фото».";
+"NSPhotoLibraryUsageDescription" = "Velvet Cam использует медиатеку «Фото» для сохранения роликов и создания цветовых пресетов по референсным фото.";
