@@ -1,0 +1,11 @@
+# Xcode & macOS
+.DS_Store
+*.xcodeproj
+*.xcworkspace
+build/
+DerivedData/
+Payload/
+*.ipa
+*.dSYM.zip
+*.dSYM
+xcuserdata/
