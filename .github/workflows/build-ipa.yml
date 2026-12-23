@@ -1,0 +1,157 @@
+name: Build KINO IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+concurrency:
+  group: build-kino-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache CoreML BiSeNet FaceParsing 512x512 model
+        id: cache-faceparsing
+        uses: actions/cache@v4
+        with:
+          path: CineCam/FaceParsing.mlpackage
+          key: faceparsing-bisenet-r18-v2-512-fp16-v2
+
+      - name: Setup Python 3.11 for CoreMLTools
+        if: steps.cache-faceparsing.outputs.cache-hit != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build CoreML BiSeNet FaceParsing (Native 512x512 FP16 + Hard Eye/Brow/Lip Cutout)
+        if: steps.cache-faceparsing.outputs.cache-hit != 'true'
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install "numpy<2" torch==2.5.1 torchvision==0.20.1 coremltools==8.2
+          git clone --depth 1 https://github.com/yakhyo/face-parsing.git /tmp/fp
+          curl -fSL -o /tmp/fp/resnet18_v2.pt https://github.com/yakhyo/face-parsing/releases/download/weights/resnet18_v2.pt
+          python3 - << 'PYEOF'
+          import sys, os, ast
+          sys.path.insert(0, '/tmp/fp')
+          import torch
+          import torch.nn as nn
+          import coremltools as ct
+          from models.bisenet import BiSeNet
+
+          label_map = {
+              'skin': 1, 'l_brow': 2, 'r_brow': 3, 'l_eye': 4, 'r_eye': 5, 'eye_g': 6,
+              'nose': 10, 'mouth': 11, 'u_lip': 12, 'l_lip': 13, 'hair': 17, 'hat': 18
+          }
+          try:
+              with open('/tmp/fp/utils/common.py', 'r') as f:
+                  tree = ast.parse(f.read())
+              for node in tree.body:
+                  if isinstance(node, ast.Assign):
+                      for t in node.targets:
+                          if isinstance(t, ast.Name) and t.id == 'ATTRIBUTES':
+                              attrs = ast.literal_eval(node.value)
+                              offset = 1 if len(attrs) == 18 else 0
+                              for k in list(label_map.keys()):
+                                  if k in attrs:
+                                      label_map[k] = attrs.index(k) + offset
+          except Exception as e:
+              print("Using default CelebAMask-HQ map:", e)
+
+          net = BiSeNet(num_classes=19, backbone_name="resnet18")
+          ckpt = torch.load('/tmp/fp/resnet18_v2.pt', map_location='cpu', weights_only=False)
+          if isinstance(ckpt, dict) and 'state_dict' in ckpt:
+              ckpt = ckpt['state_dict']
+          net.load_state_dict(ckpt, strict=True)
+          net.eval()
+
+          protect_indices = [
+              label_map['l_brow'], label_map['r_brow'],
+              label_map['l_eye'],  label_map['r_eye'],
+              label_map['eye_g'],
+              label_map['mouth'],  label_map['u_lip'], label_map['l_lip'],
+              label_map['hair'],   label_map['hat']
+          ]
+
+          class SkinMaskWrapper(nn.Module):
+              def __init__(self, backbone, s_idx, n_idx, p_idxs):
+                  super().__init__()
+                  self.backbone = backbone
+                  self.s_idx = s_idx
+                  self.n_idx = n_idx
+                  self.p_idxs = p_idxs
+                  self.register_buffer('mean', torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1))
+                  self.register_buffer('std',  torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1))
+
+              def forward(self, x):
+                  xn = (x - self.mean) / self.std
+                  out = self.backbone(xn)
+                  logits = out[0] if isinstance(out, (tuple, list)) else out
+                  probs = torch.softmax(logits, dim=1)
+                  skin = probs[:, self.s_idx:self.s_idx+1, :, :] + probs[:, self.n_idx:self.n_idx+1, :, :]
+                  protect = torch.zeros_like(skin)
+                  for pi in self.p_idxs:
+                      protect = protect + probs[:, pi:pi+1, :, :]
+                  clean_skin = torch.clamp(skin - protect * 2.2, 0.0, 1.0)
+                  return clean_skin * 255.0
+
+          wrapper = SkinMaskWrapper(net, label_map['skin'], label_map['nose'], protect_indices).eval()
+          dummy = torch.rand(1, 3, 512, 512)
+          with torch.no_grad():
+              traced = torch.jit.trace(wrapper, dummy)
+
+          mlmodel = ct.convert(
+              traced,
+              convert_to="mlprogram",
+              inputs=[ct.ImageType(name="image", shape=dummy.shape, scale=1.0 / 255.0, color_layout=ct.colorlayout.RGB)],
+              outputs=[ct.ImageType(name="skinMask", color_layout=ct.colorlayout.GRAYSCALE)],
+              compute_precision=ct.precision.FLOAT16,
+              minimum_deployment_target=ct.target.iOS17,
+          )
+          mlmodel.save("CineCam/FaceParsing.mlpackage")
+          print("Saved native 512x512 CineCam/FaceParsing.mlpackage successfully!")
+          PYEOF
+          du -sh CineCam/FaceParsing.mlpackage
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned iOS app
+        run: |
+          xcodebuild \
+            -project CineCam.xcodeproj \
+            -scheme CineCam \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package .ipa
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/CineCam.app Payload/
+          ls -la Payload/CineCam.app/FaceParsing.mlmodelc || echo "Warning: FaceParsing.mlmodelc not found"
+          zip -r -y KINO.ipa Payload
+
+      - name: Publish KINO.ipa to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="build-${{ github.run_number }}"
+          gh release create "$TAG" KINO.ipa \
+            --title "KINO v15.0 Build #${{ github.run_number }}" \
+            --notes "Unsigned iOS IPA — KINO v15.0 (Obsidian Glass & Champagne Gold UI Redesign + Media-Only Synchronous 512x512 BiSeNet AI Skin Retouch) for commit ${{ github.sha }}" \
+            --latest
